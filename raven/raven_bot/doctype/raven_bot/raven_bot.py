@@ -192,8 +192,11 @@ class RavenBot(Document):
 		if not self.is_ai_bot:
 			return
 
-		# Don't update assistant for Local LLM bots
-		if self.model_provider == "Local LLM":
+		# Only OpenAI bots have an OpenAI Assistant. Raven AI Function.on_update calls
+		# this for EVERY bot using the function, so without this check editing a
+		# function used by an Anthropic / Gemini / DeepSeek bot asked for the OpenAI
+		# key and failed ("Password not found ... openai_api_key") on a site without one.
+		if self.model_provider != "OpenAI":
 			return
 
 		client = get_open_ai_client()
