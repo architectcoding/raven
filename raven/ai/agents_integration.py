@@ -21,6 +21,7 @@ from agents import (
 	LocalShellTool,
 	ModelSettings,
 	OpenAIProvider,
+	RunConfig,
 	Runner,
 	Tool,
 	WebSearchTool,
@@ -554,7 +555,12 @@ async def handle_ai_request_async(
 
 			# Use Runner.run as a static method (not an instance)
 			# Set max_turns to prevent infinite loops
-			result = await Runner.run(agent, full_input, max_turns=5)
+			# Tracing OFF: the Agents SDK otherwise exports every run -- messages and
+			# tool results, i.e. customer data -- to OpenAI's trace service whenever
+			# an OpenAI key is present in the environment, whatever the provider.
+			result = await Runner.run(
+				agent, full_input, max_turns=5, run_config=RunConfig(tracing_disabled=True)
+			)
 
 		except (TypeError, openai.NotFoundError) as e:
 			# Handle both TypeError and NotFoundError (404) with fallback

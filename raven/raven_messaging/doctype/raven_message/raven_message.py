@@ -234,6 +234,7 @@ class RavenMessage(Document):
 
 			frappe.enqueue(
 				method=handle_ai_thread_message,
+				queue=ai_queue(),
 				message=self,
 				timeout=600,
 				channel=channel_doc,
@@ -273,6 +274,7 @@ class RavenMessage(Document):
 
 		frappe.enqueue(
 			method=handle_bot_dm,
+			queue=ai_queue(),
 			message=self,
 			bot=bot,
 			timeout=600,
@@ -727,3 +729,10 @@ def get_milliseconds_since_epoch(timestamp: str) -> str:
 	# Get the timestamp in milliseconds since epoch for the UTC datetime
 	seconds_since_epoch = utc_datetime.timestamp()
 	return str(seconds_since_epoch * 1000)
+
+
+def ai_queue() -> str:
+	"""Queue for AI bot replies: site_config ``raven_ai_queue`` (a queue declared under
+	``workers`` in common_site_config), else "default". A separate queue lets AI replies
+	run on their own worker -- not stuck behind, nor able to start, everything else."""
+	return frappe.conf.get("raven_ai_queue") or "default"

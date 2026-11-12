@@ -53,12 +53,27 @@ VALID_EFFORTS = {"low", "medium", "high", "xhigh", "max"}
 # substrings so a future dated id in the same family is covered. Expressed as a
 # denylist because the models that DO take it are the growing set — a new Opus or
 # Sonnet should work on the day it ships without editing this file.
-NO_EFFORT_SUPPORT = ("haiku", "sonnet-4-5")
+#
+# Haiku is listed by VERSION, not as "haiku": Claude Haiku 5.5 does take effort
+# (its default is medium, so a bot that wants low must be able to say so).
+NO_EFFORT_SUPPORT = ("haiku-4-5", "3-5-haiku", "3-haiku", "sonnet-4-5")
+
+# Models with Anthropic's server-side refusal fallback: when a safety classifier
+# declines, the API retries on a suitable model itself instead of returning an
+# empty "refusal". Claude Haiku 5.5 has no server-side fallback. Beta, so these
+# requests go through client.beta.messages.
+SERVER_FALLBACK_MODELS = ("fable-5", "opus-5", "sonnet-5-5")
+SERVER_FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 
 def model_supports_effort(model: str) -> bool:
 	name = (model or "").lower()
 	return not any(marker in name for marker in NO_EFFORT_SUPPORT)
+
+
+def model_supports_server_fallback(model: str) -> bool:
+	name = (model or "").lower()
+	return any(marker in name for marker in SERVER_FALLBACK_MODELS)
 
 
 class AnthropicChatMessage(ChatCompletionMessage):
@@ -304,6 +319,35 @@ class AnthropicModel(Model):
 			total_tokens=input_tokens + output_tokens,
 		)
 
+	def _log_usage(self, response) -> None:
+		"""One JSON line per API call in logs/raven_ai_usage.log: what a question
+		really costs, including cached input, which the Agents SDK Usage drops."""
+		usage = getattr(response, "usage", None)
+		if not usage:
+			return
+		try:
+			logger = frappe.logger("raven_ai_usage", allow_site=True)
+			# Frappe's loggers default to ERROR outside a dev server, which would
+			# silently drop every line below.
+			logger.setLevel("INFO")
+			logger.info(
+				json.dumps(
+					{
+						"user": frappe.session.user,
+						"bot": getattr(self.bot_doc, "name", None),
+						"model_requested": self.model,
+						"model": getattr(response, "model", None),
+						"stop_reason": response.stop_reason,
+						"input": getattr(usage, "input_tokens", 0) or 0,
+						"cache_read": getattr(usage, "cache_read_input_tokens", 0) or 0,
+						"cache_write": getattr(usage, "cache_creation_input_tokens", 0) or 0,
+						"output": getattr(usage, "output_tokens", 0) or 0,
+					}
+				)
+			)
+		except Exception:
+			pass  # logging must never break a reply
+
 	# --- Model interface ----------------------------------------------------
 	async def get_response(
 		self,
@@ -320,7 +364,13 @@ class AnthropicModel(Model):
 		prompt: Any | None = None,
 	) -> ModelResponse:
 		kwargs = self._build_kwargs(system_instructions, input, tools, handoffs)
-		response = await self.client.messages.create(**kwargs)
+		if model_supports_server_fallback(self.model):
+			response = await self.client.beta.messages.create(
+				**kwargs, betas=[SERVER_FALLBACK_BETA], fallbacks="default"
+			)
+		else:
+			response = await self.client.messages.create(**kwargs)
+		self._log_usage(response)
 
 		# A safety classifier can decline the request: HTTP 200, no usable
 		# content. Checking stop_reason before reading content is what keeps this
