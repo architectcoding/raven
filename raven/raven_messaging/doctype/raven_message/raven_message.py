@@ -212,6 +212,29 @@ class RavenMessage(Document):
 
 		self.send_push_notification()
 
+	def refused_by_ai_gate(self, bot) -> bool:
+		"""Ask every `raven_ai_gate` hook whether this user may get an AI reply now.
+
+		A hook is called as fn(bot=<Raven Bot>, message=<Raven Message>) and returns a
+		refusal text, or None to allow. The first refusal is posted as the bot's reply
+		and NO job is queued -- so a refused question costs no model call, which is
+		the point: who may use a bot, and how often, has to be decided before the
+		paid request, not by a tool after it.
+
+		Runs inside the sender's own insert, so a hook that fails must not lose their
+		message: an error is logged and treated as a refusal (fail closed).
+		"""
+		for path in frappe.get_hooks("raven_ai_gate") or []:
+			try:
+				refusal = frappe.get_attr(path)(bot=bot, message=self)
+			except Exception:
+				frappe.log_error(title="Raven AI gate failed", reference_doctype="Raven Message", reference_name=self.name)
+				refusal = _("The assistant is not available right now.")
+			if refusal:
+				bot.send_message(channel_id=self.channel_id, text=refusal)
+				return True
+		return False
+
 	def handle_ai_message(self):
 
 		# If the message was sent by a bot, do not call the function
@@ -231,6 +254,10 @@ class RavenMessage(Document):
 
 		if is_ai_thread:
 			from raven.ai.ai import handle_ai_thread_message
+
+			thread_bot = frappe.get_cached_doc("Raven Bot", channel_doc.thread_bot)
+			if self.refused_by_ai_gate(thread_bot):
+				return
 
 			frappe.enqueue(
 				method=handle_ai_thread_message,
@@ -271,6 +298,9 @@ class RavenMessage(Document):
 			return
 
 		from raven.ai.ai import handle_bot_dm
+
+		if self.refused_by_ai_gate(bot):
+			return
 
 		frappe.enqueue(
 			method=handle_bot_dm,
