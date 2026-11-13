@@ -76,6 +76,19 @@ def model_supports_server_fallback(model: str) -> bool:
 	return any(marker in name for marker in SERVER_FALLBACK_MODELS)
 
 
+def sdk_supports_server_fallback(client) -> bool:
+	"""Whether the installed `anthropic` SDK knows the `fallbacks` argument. pyproject
+	only asks for anthropic>=0.70, and an older SDK raises TypeError on the unknown
+	keyword -- every request to a fallback model would fail instead of merely going
+	without the fallback. Checked on the signature, so no request is spent finding out."""
+	import inspect
+
+	try:
+		return "fallbacks" in inspect.signature(client.beta.messages.create).parameters
+	except (AttributeError, TypeError, ValueError):
+		return False
+
+
 class AnthropicChatMessage(ChatCompletionMessage):
 	"""Carries Claude's thinking blocks through the ChatCompletions interchange.
 
@@ -364,7 +377,7 @@ class AnthropicModel(Model):
 		prompt: Any | None = None,
 	) -> ModelResponse:
 		kwargs = self._build_kwargs(system_instructions, input, tools, handoffs)
-		if model_supports_server_fallback(self.model):
+		if model_supports_server_fallback(self.model) and sdk_supports_server_fallback(self.client):
 			response = await self.client.beta.messages.create(
 				**kwargs, betas=[SERVER_FALLBACK_BETA], fallbacks="default"
 			)
